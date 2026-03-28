@@ -175,6 +175,22 @@
       // 追加: 汎用的なimg要素も走査（上記セレクターに引っかからないケース）
       this._scanGenericImages();
 
+      // 追加: 画像がロード済みであれば、Canvasに即座にキャッシュする（DOMから消されたり、srcが消される対策）
+      for (const [url, data] of this.foundImages.entries()) {
+        if (!data.cachedCanvas && url.startsWith("blob:") && data.element && data.element.complete && data.element.naturalWidth > 0) {
+          try {
+            const canvas = document.createElement("canvas");
+            canvas.width = data.element.naturalWidth;
+            canvas.height = data.element.naturalHeight;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(data.element, 0, 0);
+            data.cachedCanvas = canvas;
+          } catch (e) {
+            console.warn("[🍌] Canvasキャッシュ失敗:", e);
+          }
+        }
+      }
+
       return this.foundImages.size;
     }
 
@@ -387,7 +403,10 @@
     /**
      * 画像URLからBlobを取得（CORS対応: GM_xmlhttpRequest使用）
      */
-    static fetchImageAsBlob(url) {
+    static fetchImageAsBlob(url, imgData = null) {
+      const imageElement = imgData ? imgData.element : null;
+      const cachedCanvas = imgData ? imgData.cachedCanvas : null;
+
       return new Promise((resolve, reject) => {
         if (url.startsWith("data:")) {
           // Data URL → Blob変換
@@ -411,7 +430,36 @@
           fetch(url)
             .then((r) => r.blob())
             .then(resolve)
-            .catch(reject);
+            .catch((err) => {
+              // fetch失敗時（Revoke済み等）、キャッシュ用Canvasがあればそこから抽出
+              let canvasFallback = cachedCanvas;
+              if (!canvasFallback && imageElement && imageElement.complete && imageElement.naturalWidth > 0) {
+                try {
+                  const canvas = document.createElement("canvas");
+                  canvas.width = imageElement.naturalWidth;
+                  canvas.height = imageElement.naturalHeight;
+                  const ctx = canvas.getContext("2d");
+                  ctx.drawImage(imageElement, 0, 0);
+                  canvasFallback = canvas;
+                } catch (ce) {
+                  canvasFallback = null;
+                }
+              }
+
+              if (canvasFallback) {
+                console.log(`[🍌] fetch(blob)失敗。Canvasからデータ抽出を試行: ${url}`);
+                try {
+                  canvasFallback.toBlob((b) => {
+                    if (b) resolve(b);
+                    else reject(new Error("Canvas toBlob null (possibly tainted)"));
+                  }, "image/png");
+                } catch (ce) {
+                  reject(new Error(`Canvas fallback error: ${ce.message}`));
+                }
+              } else {
+                reject(err);
+              }
+            });
           return;
         }
 
@@ -502,14 +550,19 @@
       for (let i = 0; i < images.length; i++) {
         const img = images[i];
         try {
-          const blob = await Downloader.fetchImageAsBlob(img.fullUrl);
+          const blob = await Downloader.fetchImageAsBlob(img.fullUrl, img);
           const ext = Downloader.getExtension(blob);
           const filename = `${CONFIG.download.prefix}_${String(i + 1).padStart(3, "0")}.${ext}`;
           imgFolder.file(filename, blob);
           completed++;
         } catch (e) {
           console.warn(`[🍌] ダウンロード失敗: ${img.fullUrl}`, e);
-          errors.push({ url: img.fullUrl, error: e.message });
+          errors.push({
+            index: i + 1,
+            url: img.fullUrl,
+            error: e.message,
+            timestamp: new Date().toLocaleTimeString()
+          });
         }
 
         if (onProgress) onProgress(completed + errors.length, images.length);
@@ -543,14 +596,19 @@
       for (let i = 0; i < images.length; i++) {
         const img = images[i];
         try {
-          const blob = await Downloader.fetchImageAsBlob(img.fullUrl);
+          const blob = await Downloader.fetchImageAsBlob(img.fullUrl, img);
           const ext = Downloader.getExtension(blob);
           const filename = `${CONFIG.download.prefix}_${String(startNumber + i + 1).padStart(3, "0")}.${ext}`;
           Downloader.downloadBlob(blob, filename);
           completed++;
         } catch (e) {
           console.warn(`[🍌] ダウンロード失敗: ${img.fullUrl}`, e);
-          errors.push({ url: img.fullUrl, error: e.message });
+          errors.push({
+            index: startNumber + i + 1,
+            url: img.fullUrl,
+            error: e.message,
+            timestamp: new Date().toLocaleTimeString()
+          });
         }
 
         if (onProgress) onProgress(completed + errors.length, images.length);
@@ -739,10 +797,10 @@
 
         .btn {
           width: 100%;
-          padding: 12px 16px;
+          padding: 10px 16px;
           border: none;
           border-radius: 10px;
-          font-size: 14px;
+          font-size: 13px;
           font-weight: 600;
           cursor: pointer;
           display: flex;
@@ -786,6 +844,23 @@
         .btn-scan:hover:not(:disabled) {
           box-shadow: 0 4px 16px rgba(76, 175, 80, 0.4);
           transform: translateY(-1px);
+        }
+
+        .btn-outline-error {
+          background: rgba(255, 107, 107, 0.1);
+          color: #ff6b6b;
+          border: 1px solid rgba(255, 107, 107, 0.3);
+          margin-top: 4px;
+          display: none;
+        }
+
+        .btn-outline-error:hover {
+          background: rgba(255, 107, 107, 0.2);
+          border-color: rgba(255, 107, 107, 0.5);
+        }
+
+        .btn-outline-error.visible {
+          display: flex;
         }
 
         .progress-container {
@@ -897,8 +972,13 @@
       btnDownloadEach.className = "btn btn-primary";
       btnDownloadEach.disabled = true;
       btnDownloadEach.textContent = "📥 新しい画像をダウンロード";
-
       btnGroup.appendChild(btnDownloadEach);
+
+      const btnCopyErrors = document.createElement("button");
+      btnCopyErrors.className = "btn btn-outline-error";
+      btnCopyErrors.textContent = "📋 エラー情報をコピー";
+      btnGroup.appendChild(btnCopyErrors);
+
       panelBody.appendChild(btnGroup);
 
       // プログレスバー
@@ -946,6 +1026,7 @@
         imageCount: imageCount,
         statusText: statusText,
         btnDownloadEach: btnDownloadEach,
+        btnCopyErrors: btnCopyErrors,
         progressContainer: progressContainer,
         progressFill: progressFill,
         progressText: progressText,
@@ -956,6 +1037,9 @@
       this.elements.fab.addEventListener("click", () => this._togglePanel());
       this.elements.btnDownloadEach.addEventListener("click", () =>
         this._handleDownloadEach()
+      );
+      this.elements.btnCopyErrors.addEventListener("click", () =>
+        this._handleCopyErrors()
       );
 
       document.body.appendChild(this.host);
@@ -1005,7 +1089,7 @@
       this.elements.errorText.classList.add("visible");
       setTimeout(
         () => this.elements.errorText.classList.remove("visible"),
-        5000
+        8000
       );
     }
 
@@ -1072,9 +1156,10 @@
       this._setStatus("ダウンロード中...");
       this._setButtonsDisabled(true);
       this._showProgress(0, images.length);
+      this._lastErrors = [];
+      this.elements.btnCopyErrors.classList.remove("visible");
 
       try {
-        // 連番は前回のダウンロードからの続き
         const startNumber = this._downloadCounter;
         const result = await Downloader.downloadIndividually(
           images,
@@ -1088,12 +1173,19 @@
         // ダウンロード済みとしてマーク
         this.scanner.markAsDownloaded(images);
         this._downloadCounter += result.completed;
+        this._lastErrors = result.errors;
+
+        if (result.errors.length > 0) {
+          this.elements.btnCopyErrors.classList.add("visible");
+          console.groupCollapsed(`[🍌] Banana Downloader 失敗レポート (${result.errors.length}件)`);
+          console.table(result.errors);
+          console.log("失敗したURLの詳細は [📋 エラー情報をコピー] ボタンからも取得できます。");
+          console.groupEnd();
+        }
 
         this._setStatus(
-          `✅ ${result.completed}枚ダウンロード完了 (累計${this._downloadCounter}枚)` +
-          (result.errors.length > 0
-            ? ` (${result.errors.length}件失敗)`
-            : "")
+          `✅ ${result.completed}枚完了 / ${result.errors.length}枚失敗` +
+          ` (累計${this._downloadCounter}枚)`
         );
       } catch (e) {
         console.error("[🍌] ダウンロードエラー:", e);
@@ -1104,6 +1196,30 @@
         this._setButtonsDisabled(false);
         this._updateImageCount(this.scanner.foundImages.size);
       }
+    }
+
+    /**
+     * 失敗したURLと理由をコピー
+     */
+    _handleCopyErrors() {
+      if (!this._lastErrors || this._lastErrors.length === 0) return;
+
+      const report = this._lastErrors.map(err => {
+        return `[No.${err.index}] ${err.timestamp}\nReason: ${err.error}\nURL: ${err.url}`;
+      }).join("\n\n---\n\n");
+
+      const header = `Banana Downloader Failure Report\nTotal Failures: ${this._lastErrors.length}\nGenerated at: ${new Date().toLocaleString()}\n\n`;
+
+      navigator.clipboard.writeText(header + report).then(() => {
+        const oldText = this.elements.btnCopyErrors.textContent;
+        this.elements.btnCopyErrors.textContent = "✅ コピーしました！";
+        setTimeout(() => {
+          this.elements.btnCopyErrors.textContent = oldText;
+        }, 2000);
+      }).catch(err => {
+        console.error("[🍌] コピーに失敗しました:", err);
+        alert("クリップボードへのコピーに失敗しました。詳細はコンソールを確認してください。");
+      });
     }
 
     /**

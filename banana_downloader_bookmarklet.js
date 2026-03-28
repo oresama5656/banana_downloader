@@ -21,29 +21,35 @@ javascript: (function () {
     const PREFIX = "gemini";
 
     /* 画像収集 */
-    const imgs = Array.from(document.querySelectorAll("img"))
-        .filter((img) => {
-            const src = img.src || img.currentSrc;
-            if (!src) return false;
-            if (src.startsWith("data:image/svg")) return false;
-            if (EXCLUDE.test(src)) return false;
-            const w = img.naturalWidth || img.getBoundingClientRect().width;
-            const h = img.naturalHeight || img.getBoundingClientRect().height;
-            return w >= MIN_SIZE && h >= MIN_SIZE;
-        })
-        .map((img) => {
-            let url = img.src || img.currentSrc;
-            /* Google CDNフルサイズ変換 */
+    const unique = [];
+    const imgDataMap = new Map();
+    Array.from(document.querySelectorAll("img")).forEach((img) => {
+        let url = img.src || img.currentSrc;
+        if (!url || url.startsWith("data:image/svg") || EXCLUDE.test(url)) return;
+        const w = img.naturalWidth || img.getBoundingClientRect().width;
+        const h = img.naturalHeight || img.getBoundingClientRect().height;
+        if (w >= MIN_SIZE && h >= MIN_SIZE) {
             if (url.includes("googleusercontent.com")) {
                 url = url.replace(/=w\d+(-h\d+)?(-[a-zA-Z]+)*$/, "=s0");
                 url = url.replace(/=s\d+(-[a-zA-Z]+)*$/, "=s0");
                 if (!url.includes("=s0")) url += "=s0";
             }
-            return url;
-        });
-
-    /* 重複排除 */
-    const unique = [...new Set(imgs)];
+            if (!imgDataMap.has(url)) {
+                // 即座にCanvasにキャッシュ（後でRevokeされる対策）
+                let cachedCanvas = null;
+                if (url.startsWith("blob:") && img.complete && img.naturalWidth > 0) {
+                    try {
+                        cachedCanvas = document.createElement("canvas");
+                        cachedCanvas.width = img.naturalWidth;
+                        cachedCanvas.height = img.naturalHeight;
+                        cachedCanvas.getContext("2d").drawImage(img, 0, 0);
+                    } catch(e) { cachedCanvas = null; }
+                }
+                imgDataMap.set(url, img);
+                unique.push({ url, el: img, cachedCanvas });
+            }
+        }
+    });
 
     if (unique.length === 0) {
         alert("🍌 画像が見つかりませんでした。\nGeminiで画像を生成してからお試しください。");
@@ -70,31 +76,53 @@ javascript: (function () {
             return;
         }
 
-        const url = unique[i];
+        const item = unique[i];
         const num = String(i + 1).padStart(3, "0");
 
-        fetch(url)
+        const finishBlob = (blob) => {
+            const ext = blob.type?.includes("png") ? "png" : 
+                       blob.type?.includes("jpeg") ? "jpg" : 
+                       blob.type?.includes("webp") ? "webp" : "png";
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = `${PREFIX}_${num}.${ext}`;
+            a.click();
+            URL.revokeObjectURL(a.href);
+            ok++;
+            setTimeout(() => downloadNext(i + 1), 500);
+        };
+
+        fetch(item.url)
             .then((r) => r.blob())
-            .then((blob) => {
-                const ext = blob.type.includes("png")
-                    ? "png"
-                    : blob.type.includes("jpeg")
-                        ? "jpg"
-                        : blob.type.includes("webp")
-                            ? "webp"
-                            : "png";
-                const a = document.createElement("a");
-                a.href = URL.createObjectURL(blob);
-                a.download = `${PREFIX}_${num}.${ext}`;
-                a.click();
-                URL.revokeObjectURL(a.href);
-                ok++;
-            })
+            .then(finishBlob)
             .catch(() => {
-                ng++;
-            })
-            .finally(() => {
-                setTimeout(() => downloadNext(i + 1), 500);
+                // fall back to canvas
+                let canvasFallback = item.cachedCanvas;
+                if (!canvasFallback && item.url.startsWith("blob:") && item.el && item.el.complete && item.el.naturalWidth > 0) {
+                    try {
+                        canvasFallback = document.createElement("canvas");
+                        canvasFallback.width = item.el.naturalWidth;
+                        canvasFallback.height = item.el.naturalHeight;
+                        canvasFallback.getContext("2d").drawImage(item.el, 0, 0);
+                    } catch (e) {
+                        canvasFallback = null;
+                    }
+                }
+
+                if (canvasFallback) {
+                    try {
+                        canvasFallback.toBlob((blob) => {
+                            if (blob) finishBlob(blob);
+                            else { ng++; setTimeout(() => downloadNext(i + 1), 500); }
+                        }, "image/png");
+                    } catch (e) {
+                        ng++;
+                        setTimeout(() => downloadNext(i + 1), 500);
+                    }
+                } else {
+                    ng++;
+                    setTimeout(() => downloadNext(i + 1), 500);
+                }
             });
     }
 

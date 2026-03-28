@@ -836,6 +836,20 @@
           color: #e0e0ff;
         }
 
+        .btn-discard {
+          background: rgba(255, 255, 255, 0.04);
+          color: #8b8ba3;
+          border: 1px solid rgba(255, 255, 255, 0.06);
+          font-size: 11px;
+          padding: 6px 12px;
+        }
+
+        .btn-discard:hover:not(:disabled) {
+          background: rgba(255, 75, 75, 0.1);
+          color: #ff6b6b;
+          border-color: rgba(255, 75, 75, 0.2);
+        }
+
         .btn-scan {
           background: linear-gradient(135deg, #4CAF50 0%, #2E7D32 100%);
           color: white;
@@ -974,6 +988,12 @@
       btnDownloadEach.textContent = "📥 新しい画像をダウンロード";
       btnGroup.appendChild(btnDownloadEach);
 
+      const btnDiscard = document.createElement("button");
+      btnDiscard.className = "btn btn-discard";
+      btnDiscard.disabled = true;
+      btnDiscard.textContent = "🗑️ 現在の検出分をすべて既読にする";
+      btnGroup.appendChild(btnDiscard);
+
       const btnCopyErrors = document.createElement("button");
       btnCopyErrors.className = "btn btn-outline-error";
       btnCopyErrors.textContent = "📋 エラー情報をコピー";
@@ -1026,6 +1046,7 @@
         imageCount: imageCount,
         statusText: statusText,
         btnDownloadEach: btnDownloadEach,
+        btnDiscard: btnDiscard,
         btnCopyErrors: btnCopyErrors,
         progressContainer: progressContainer,
         progressFill: progressFill,
@@ -1037,6 +1058,9 @@
       this.elements.fab.addEventListener("click", () => this._togglePanel());
       this.elements.btnDownloadEach.addEventListener("click", () =>
         this._handleDownloadEach()
+      );
+      this.elements.btnDiscard.addEventListener("click", () =>
+        this._handleDiscard()
       );
       this.elements.btnCopyErrors.addEventListener("click", () =>
         this._handleCopyErrors()
@@ -1060,6 +1084,7 @@
       this.elements.badge.textContent = newCount;
       this.elements.badge.classList.toggle("visible", newCount > 0);
       this.elements.btnDownloadEach.disabled = newCount === 0;
+      this.elements.btnDiscard.disabled = newCount === 0;
 
       // ボタンラベルを更新
       if (newCount > 0) {
@@ -1148,6 +1173,22 @@
 
 
 
+
+    /**
+     * 現在検出されている新しい画像をすべて既読（ダウンロード済み）としてマークする
+     */
+    _handleDiscard() {
+      const images = this.scanner.getNewImages();
+      if (images.length === 0) return;
+
+      if (!confirm(`未保存の画像が ${images.length} 枚あります。\nこれらを「ダウンロード済み」としてリストから除外しますか？`)) {
+        return;
+      }
+
+      this.scanner.markAsDownloaded(images);
+      this._updateImageCount(this.scanner.foundImages.size);
+      this._setStatus(`🗑️ ${images.length} 枚を既読にしました`);
+    }
 
     async _handleDownloadEach() {
       const images = this.scanner.getNewImages();
